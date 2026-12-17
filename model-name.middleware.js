@@ -1,0 +1,407 @@
+// model-name.middleware.js — Magpie gateway middleware
+//
+// 1) Always writes the model that actually answered into the reply's visible text.
+// 2) For Auto-routed turns, appends the decided tier (flash/plus/pro/ultra) and asks
+//    the user to correct it by replying with one of those words. The next turn's first
+//    request carries this conversation's history, so the pending decision is read back
+//    from the marker in the previous assistant message — no cross-request state needed.
+//    - a reply that is exactly a tier word = correction/confirmation of that decision
+//    - any other next message = the decision is accepted
+//    Feedback is logged to app.log (console.log) for the daily bot script to harvest.
+//
+// Options (magpie plugin options model-name '<json>'):
+//   template    model-name prefix template, default "[模型: {model}]\n"
+//   tierByModel map "provider/model" -> tier, or to an array of tiers when ambiguous
+//               (pro and ultra share some models, so those show as "pro/ultra")
+//   feedbackAck when "reject", a correction is refused with a message instead of
+//               getting a short acknowledgement from a cheap model (default "ack")
+
+var TIERS = ["flash", "plus", "pro", "ultra"];
+var MARK = "magpie-auto:";
+
+function prefixOnce(text, prefix) {
+  if (typeof text !== "string") return text;
+  if (text.indexOf(prefix) === 0) return text;
+  return prefix + text;
+}
+
+function servedName(ctx) {
+  const st = ctx && ctx.state;
+  return (st && st.modelName) || "";
+}
+
+function prefixText(ctx) {
+  const name = servedName(ctx);
+  if (!name) return "";
+  const opts = (ctx && ctx.options) || {};
+  const tpl = typeof opts.template === "string" && opts.template.length > 0
+    ? opts.template
+    : "[模型: {model}]\n";
+  return tpl.split("{model}").join(name);
+}
+
+function isAuto(ctx) {
+  const st = ctx && ctx.state;
+  return !!(st && st.isAuto);
+}
+
+function tierFor(model, ctx) {
+  const map = ((ctx && ctx.options) || {}).tierByModel || {};
+  const t = map[model];
+  if (!t) return "";
+  return Array.isArray(t) ? t.join("/") : String(t);
+}
+
+function newId() {
+  return Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e9).toString(36);
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    let out = "";
+    for (let i = 0; i < content.length; i++) {
+      const p = content[i];
+      if (typeof p === "string") out += p;
+      else if (p && typeof p.text === "string") out += p.text;
+    }
+    return out;
+  }
+  return "";
+}
+
+// Normalise chat/anthropic/responses histories to [{role, text}].
+function historyOf(body, protocol) {
+  let src;
+  if (protocol === "responses") src = body && body.input;
+  else src = body && body.messages;
+  if (typeof src === "string") return [{ role: "user", text: src }];
+  if (!Array.isArray(src)) return [];
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const m = src[i];
+    if (!m) continue;
+    out.push({ role: m.role || "", text: textOf(m.content) });
+  }
+  return out;
+}
+
+// The pending Auto decision is the last assistant message carrying our marker,
+// and the turn that follows it must be exactly one user message that is the
+// request's last message (so this only fires on the next turn's first request).
+function pendingFeedback(body, protocol) {
+  const h = historyOf(body, protocol);
+  let mi = -1;
+  for (let i = h.length - 1; i >= 0; i--) {
+    if (h[i].role === "assistant" && h[i].text.indexOf(MARK) >= 0) { mi = i; break; }
+  }
+  if (mi < 0) return null;
+  if (h.length !== mi + 2) return null;
+  const u = h[mi + 1];
+  if (!u || u.role !== "user") return null;
+  const at = h[mi].text.indexOf(MARK);
+  let data = null;
+  const start = at + MARK.length;
+  const end = h[mi].text.indexOf("}", start);
+  if (end > start) {
+    try { data = JSON.parse(h[mi].text.slice(start, end + 1)); } catch (e) { data = null; }
+  }
+  return { decision: data || {}, userText: u.text.trim() };
+}
+
+function logLine(tag, obj) {
+  console.log(tag + " " + JSON.stringify(obj));
+}
+
+function autoSuffix(ctx) {
+  const st = ctx.state;
+  if (!st.autoTier) return "";
+  return "\n\n【Auto 决策：" + st.autoTier + "】如认为应换档，请回复 flash / plus / pro / ultra；不回复即视为认可。\n<!-- " + MARK
+    + JSON.stringify({ id: st.autoId, tier: st.autoTier, model: servedName(ctx) }) + " -->\n";
+}
+
+/* ---------- Chat Completions ---------- */
+
+function onChatEvent(ev, ctx) {
+  const choices = ev && ev.choices;
+  if (!choices || !choices.length) return ev;
+
+  // model-name prefix on the first content chunk
+  if (!ctx.state.chatInjected) {
+    const prefix = prefixText(ctx);
+    if (prefix) {
+      const delta = choices[0] && choices[0].delta;
+      if (delta) {
+        if (typeof delta.content === "string") {
+          delta.content = prefix + delta.content;
+          ctx.state.chatInjected = true;
+        } else if (delta.content === undefined) {
+          delta.content = prefix;
+          ctx.state.chatInjected = true;
+        }
+      }
+    }
+  }
+
+  // Auto decision suffix on the finishing chunk, but never on tool-call turns
+  if (isAuto(ctx) && !ctx.state.chatAutoDone) {
+    const finish = choices[0] && choices[0].finish_reason;
+    if (finish && finish !== "tool_calls") {
+      const tier = tierFor(servedName(ctx), ctx);
+      if (tier) {
+        ctx.state.autoTier = tier;
+        ctx.state.autoId = ctx.state.autoId || newId();
+        const d = choices[0].delta || (choices[0].delta = {});
+        d.content = (typeof d.content === "string" ? d.content : "") + autoSuffix(ctx);
+        ctx.state.chatAutoDone = true;
+        logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "chat", ts: Date.now() });
+      }
+    }
+  }
+  return ev;
+}
+
+function onChatResponse(body, ctx) {
+  if (!body || !body.choices) return body;
+  const prefix = prefixText(ctx);
+  for (let i = 0; i < body.choices.length; i++) {
+    const ch = body.choices[i];
+    const m = ch && ch.message;
+    if (m && typeof m.content === "string" && prefix) m.content = prefixOnce(m.content, prefix);
+    if (isAuto(ctx) && !ctx.state.chatAutoDone && ch && ch.finish_reason !== "tool_calls" && !(m && m.tool_calls)) {
+      const tier = tierFor(servedName(ctx), ctx);
+      if (tier) {
+        ctx.state.autoTier = tier;
+        ctx.state.autoId = ctx.state.autoId || newId();
+        m.content = (typeof m.content === "string" ? m.content : "") + autoSuffix(ctx);
+        ctx.state.chatAutoDone = true;
+        logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "chat", ts: Date.now() });
+      }
+    }
+  }
+  return body;
+}
+
+/* ---------- Anthropic Messages ---------- */
+
+function onAnthropicEvent(ev, ctx) {
+  if (!ev) return ev;
+  if (!ctx.state.anthropicInjected && ev.type === "content_block_delta") {
+    const d = ev.delta;
+    if (d && d.type === "text_delta") {
+      const prefix = prefixText(ctx);
+      if (prefix && typeof d.text === "string") {
+        d.text = prefix + d.text;
+        ctx.state.anthropicInjected = true;
+      }
+    }
+  }
+  // Anthropic's stream has no text-bearing event after the last content block,
+  // so the Auto line is added at the start of the text instead of the end.
+  if (isAuto(ctx) && !ctx.state.anthropicAutoDone && ev.type === "content_block_delta") {
+    const d = ev.delta;
+    if (d && d.type === "text_delta") {
+      const tier = tierFor(servedName(ctx), ctx);
+      if (tier) {
+        ctx.state.autoTier = tier;
+        ctx.state.autoId = ctx.state.autoId || newId();
+        const prefix = autoSuffix(ctx).replace(/^\n+/, "");
+        d.text = prefix + (typeof d.text === "string" ? d.text : "");
+        ctx.state.anthropicAutoDone = true;
+        logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "anthropic", ts: Date.now() });
+      }
+    }
+  }
+  return ev;
+}
+
+function onAnthropicResponse(body, ctx) {
+  if (!body || !Array.isArray(body.content)) return body;
+  const prefix = prefixText(ctx);
+  for (let i = 0; i < body.content.length; i++) {
+    const b = body.content[i];
+    if (b && b.type === "text" && typeof b.text === "string") {
+      if (prefix) b.text = prefixOnce(b.text, prefix);
+      if (isAuto(ctx) && !ctx.state.anthropicAutoDone && body.stop_reason !== "tool_use") {
+        const tier = tierFor(servedName(ctx), ctx);
+        if (tier) {
+          ctx.state.autoTier = tier;
+          ctx.state.autoId = ctx.state.autoId || newId();
+          b.text += autoSuffix(ctx);
+          ctx.state.anthropicAutoDone = true;
+          logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "anthropic", ts: Date.now() });
+        }
+      }
+      break;
+    }
+  }
+  return body;
+}
+
+/* ---------- OpenAI Responses ---------- */
+
+function prefixOutputTextPart(part, prefix) {
+  if (part && part.type === "output_text" && typeof part.text === "string") {
+    part.text = prefixOnce(part.text, prefix);
+    return true;
+  }
+  return false;
+}
+
+function responsesAutoText(ctx, isDoneSnapshot) {
+  const tier = tierFor(servedName(ctx), ctx);
+  if (!tier) return "";
+  if (!ctx.state.autoTier) {
+    ctx.state.autoTier = tier;
+    ctx.state.autoId = ctx.state.autoId || newId();
+    logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "responses", ts: Date.now() });
+  }
+  return autoSuffix(ctx);
+}
+
+function onResponsesEvent(ev, ctx) {
+  if (!ev || !ev.type) return ev;
+  const prefix = prefixText(ctx);
+  const type = ev.type;
+
+  if (type === "response.output_text.delta") {
+    if (!ctx.state.responsesDeltaInjected && typeof ev.delta === "string") {
+      if (prefix) ev.delta = prefix + ev.delta;
+      ctx.state.responsesDeltaInjected = true;
+    }
+    return ev;
+  }
+
+  // Snapshots carry the full text; append the Auto line once there too.
+  if (isAuto(ctx)) {
+    if (type === "response.output_text.done" && typeof ev.text === "string") {
+      const s = responsesAutoText(ctx, true);
+      if (s && ev.text.indexOf(MARK) < 0) ev.text += s;
+    } else if (type === "response.content_part.done" && ev.part && ev.part.type === "output_text") {
+      const s = responsesAutoText(ctx, true);
+      if (s && typeof ev.part.text === "string" && ev.part.text.indexOf(MARK) < 0) ev.part.text += s;
+    } else if (type === "response.output_item.done" && ev.item && ev.item.type === "message" && Array.isArray(ev.item.content)) {
+      const s = responsesAutoText(ctx, true);
+      if (s) {
+        for (let i = 0; i < ev.item.content.length; i++) {
+          const p = ev.item.content[i];
+          if (p && p.type === "output_text" && typeof p.text === "string" && p.text.indexOf(MARK) < 0) { p.text += s; break; }
+        }
+      }
+    } else if (type === "response.completed" && ev.response && Array.isArray(ev.response.output)) {
+      const s = responsesAutoText(ctx, true);
+      if (s) {
+        for (let i = 0; i < ev.response.output.length; i++) {
+          const item = ev.response.output[i];
+          if (item && item.type === "message" && Array.isArray(item.content)) {
+            for (let j = 0; j < item.content.length; j++) {
+              const p = item.content[j];
+              if (p && p.type === "output_text" && typeof p.text === "string" && p.text.indexOf(MARK) < 0) { p.text += s; break; }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return ev;
+}
+
+function onResponsesResponse(body, ctx) {
+  if (!body || !Array.isArray(body.output)) return body;
+  const prefix = prefixText(ctx);
+  const auto = isAuto(ctx) ? responsesAutoText(ctx, true) : "";
+  for (let i = 0; i < body.output.length; i++) {
+    const item = body.output[i];
+    if (item && item.type === "message" && Array.isArray(item.content)) {
+      for (let j = 0; j < item.content.length; j++) {
+        const p = item.content[j];
+        if (p && p.type === "output_text" && typeof p.text === "string") {
+          if (prefix) p.text = prefixOnce(p.text, prefix);
+          if (auto && p.text.indexOf(MARK) < 0) p.text += auto;
+          break;
+        }
+      }
+      break;
+    }
+  }
+  return body;
+}
+
+/* ---------- feedback interception ---------- */
+
+function feedbackAck(body, ctx, tier) {
+  const text = "用户刚对上一轮 Auto 路由决策给出反馈：认为应使用 " + tier
+    + " 档。请只回复一句简短确认，例如「已记录反馈：本次应使用 " + tier + " 档」，不要执行其他操作。";
+  body.model = "group/flash";
+  if (ctx.protocol === "responses") {
+    body.input = [{ role: "user", content: [{ type: "input_text", text: text }] }];
+  } else {
+    body.messages = [{ role: "user", content: text }];
+  }
+  return body;
+}
+
+function handleFeedback(body, ctx) {
+  const p = pendingFeedback(body, ctx.protocol);
+  if (!p) return null;
+  const d = p.decision;
+  const chosen = p.userText.toLowerCase();
+  const isTier = TIERS.indexOf(chosen) >= 0;
+  const rec = {
+    id: d.id || "",
+    decided: d.tier || "",
+    chosen: isTier ? chosen : (d.tier || ""),
+    verdict: isTier ? (chosen === d.tier ? "confirm" : "correction") : "accept",
+    model: d.model || servedName(ctx),
+    agent: ctx.agent,
+    proto: ctx.protocol,
+    ts: Date.now()
+  };
+  logLine("AUTO_FEEDBACK", rec);
+  if (!isTier) return null; // ordinary next question: accept and let it through
+  if (ctx.options && ctx.options.feedbackAck === "reject") {
+    return ctx.reject(200, "已记录反馈：本次应使用 " + chosen + " 档");
+  }
+  return feedbackAck(body, ctx, chosen);
+}
+
+/* ---------- hooks ---------- */
+
+export function onRequest(body, ctx) {
+  const m = ctx && ctx.model;
+  ctx.state.isAuto = (m === "group/auto" || m === "auto");
+  const handled = handleFeedback(body, ctx);
+  // A feedback acknowledgement is its own cheap non-Auto turn, never re-marked.
+  if (handled) ctx.state.isAuto = false;
+  return handled || body;
+}
+
+export function onProvider(body, ctx) {
+  const p = ctx && ctx.provider;
+  if (p) {
+    const id = p.id || "";
+    const model = p.model || "";
+    ctx.state.modelName = id && model ? (id + "/" + model) : (model || id);
+  }
+  return body;
+}
+
+export function onEvent(ev, ctx) {
+  if (!ev || !ctx) return ev;
+  const p = ctx.protocol;
+  if (p === "chat") return onChatEvent(ev, ctx);
+  if (p === "anthropic") return onAnthropicEvent(ev, ctx);
+  if (p === "responses") return onResponsesEvent(ev, ctx);
+  return ev;
+}
+
+export function onResponse(body, ctx) {
+  if (!body || !ctx) return body;
+  const p = ctx.protocol;
+  if (p === "chat") return onChatResponse(body, ctx);
+  if (p === "anthropic") return onAnthropicResponse(body, ctx);
+  if (p === "responses") return onResponsesResponse(body, ctx);
+  return body;
+}

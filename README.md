@@ -1,0 +1,65 @@
+# magpie-model-name
+
+Magpie 网关中间件（Gateway middleware）：
+
+1. 在每条回复正文开头写实际应答的模型名（`provider/model`）。
+2. 走 `group/auto` 路由的最终回答末尾追加 Auto 档位（`flash` / `plus` / `pro` / `ultra`），并提示用户可回复档位名纠正；不回复即视为认可。
+3. 下一轮识别用户的纠正或认可，写入 Magpie 日志（`AUTO_DECISION` / `AUTO_FEEDBACK`），供每日脚本归集。
+
+## 文件
+
+- `model-name.middleware.js` — 中间件本体（Magpie 在 moejs 里运行，无 fs/fetch）。
+- `package.json` — Magpie 的包声明（`magpie.middleware` 指向中间件）。
+- `options.example.json` — 插件 options 示例（`tierByModel` 档位映射）。
+
+## 上传到 GitHub
+
+1. 在 GitHub 新建一个空仓库，例如 `magpie-model-name`（公开仓库，方便各电脑拉取）。
+2. 在本目录执行：
+
+   ```bash
+   git init -b main
+   git add .
+   git commit -m "feat: magpie model-name middleware"
+   git remote add origin https://github.com/<你的用户名>/magpie-model-name.git
+   git push -u origin main
+   ```
+
+## 在其他电脑上安装
+
+先在这个仓库所在的电脑上：
+
+```bash
+magpie plugin add github:<你的用户名>/magpie-model-name
+```
+
+> 之前用本地路径 `magpie plugin add ./model-name.middleware.js` 装过的话，先 `magpie plugin rm <那个路径>`（或 `magpie plugin off <路径>`），否则两个中间件会同时生效，模型名会重复。
+
+然后设置档位映射（`tierByModel` 把实际模型映射到 Auto 子组；Pro/Ultra 共享的模型写数组，界面显示为 `pro/ultra`）：
+
+```bash
+magpie plugin options <插件名> '{"tierByModel": {...见 options.example.json...}}'
+```
+
+`<插件名>` 用 `magpie plugin list` 里显示的名字（仓库名 `magpie-model-name`）。设置完 `magpie plugin list` 应显示 `gateway middleware onRequest, onProvider, onEvent, onResponse`。
+
+已经开启 Magpie 同步的电脑：这个插件是用 git 装的，属于随同步包携带的插件（`provider.Carried`），在源电脑设好 options 后同步会把插件条目和 options 带过去。若没有自动装上，在目标电脑执行一次上面的 `magpie plugin add` 即可。
+
+## 选项
+
+| 选项 | 说明 | 默认 |
+|---|---|---|
+| `template` | 模型名前缀模板，`{model}` 为 `provider/model` | `[模型: {model}]\n` |
+| `tierByModel` | `provider/model` → 档位或档位数组（`flash` / `plus` / `pro` / `ultra`） | 无（不给则不追加 Auto 档位） |
+| `feedbackAck` | `reject` 时用 HTTP 拒绝回执；默认由 `group/flash` 出一句确认 | `ack` |
+
+Auto 组拆分或成员变化后，需要更新 `tierByModel`（从 `magpie group show` 可以读出各组当前成员）。
+
+## 反馈记录与每日归集
+
+中间件只 `console.log` 结构化行到 Magpie 的 `app.log`，不写文件。反馈记录与每日归集脚本放在 Magpie Library 的一个技能目录里（随 Library 同步）：
+
+- `data/library/skills/auto-router-feedback/records/<hostname>.jsonl`
+- `data/library/skills/auto-router-feedback/feedback.py`
+
+每日由 Orca 自动化 `Auto 路由反馈归集`（Bot-BCI，每天 09:00 Asia/Shanghai）运行。
