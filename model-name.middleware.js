@@ -60,13 +60,9 @@ function servedName(ctx) {
 }
 
 function prefixText(ctx) {
-  const name = servedName(ctx);
-  if (!name) return "";
-  const opts = (ctx && ctx.options) || {};
-  const tpl = typeof opts.template === "string" && opts.template.length > 0
-    ? opts.template
-    : "[模型: {model}]\n";
-  return tpl.split("{model}").join(name);
+  // Model-name prefix is never injected on a turn's text; the served model is
+  // shown only in the Auto suffix once the final answer finishes.
+  return "";
 }
 
 function isAuto(ctx) {
@@ -213,7 +209,10 @@ function logLine(tag, obj) {
 function autoSuffix(ctx) {
   const st = ctx.state;
   if (!st.autoTier) return "";
-  return "\n\n【Auto 决策：" + st.autoTier + "】如认为应换档，请回复 flash / plus / pro / ultra；不回复即视为认可。\n<!-- " + MARK
+  const served = servedName(ctx);
+  const tried = (st.tries || []).map(t => (t.provider || "") + "/" + (t.model || ""));
+  const calls = tried.length > 0 ? tried.map(m => m + " 调用 1 次").join("，") : (served + " 调用 1 次");
+  return "\n\n【Auto 决策：" + st.autoTier + "】" + calls + "。如认为应换档，请回复 flash / plus / pro / ultra；不回复即视为认可。\n<!-- " + MARK
     + JSON.stringify({ id: st.autoId, tier: st.autoTier, model: servedName(ctx) }) + " -->\n";
 }
 
@@ -313,8 +312,8 @@ function onAnthropicEvent(ev, ctx) {
       if (tier) {
         ctx.state.autoTier = tier;
         ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
-        const prefix = autoSuffix(ctx).replace(/^\n+/, "");
-        d.text = prefix + (typeof d.text === "string" ? d.text : "");
+        const suffix = autoSuffix(ctx).replace(/^\n+/, "");
+        d.text = (typeof d.text === "string" ? d.text : "") + suffix;
         ctx.state.anthropicAutoDone = true;
         logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "anthropic", ts: Date.now() });
       }
