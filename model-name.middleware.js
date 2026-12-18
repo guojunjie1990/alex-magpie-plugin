@@ -115,6 +115,44 @@ function historyOf(body, protocol) {
   return out;
 }
 
+function lastUserText(body, protocol) {
+  const h = historyOf(body, protocol);
+  for (let i = h.length - 1; i >= 0; i--) {
+    if (h[i].role === "user" && h[i].text) return h[i].text;
+  }
+  return "";
+}
+
+function clipText(s, limit) {
+  return { text: s.length > limit ? s.slice(0, limit) : s, truncated: s.length > limit };
+}
+
+function rememberResponseId(ctx, ev) {
+  const id = ev && (ev.id || (ev.response && ev.response.id) || (ev.message && ev.message.id));
+  if (id) ctx.state.responseId = id;
+}
+
+function rememberOutput(ctx, text) {
+  if (typeof text === "string" && text) ctx.state.outputParts.push(text);
+}
+
+function logCall(ctx, stop) {
+  const st = ctx.state;
+  if (st.callLogged) return;
+  st.callLogged = true;
+  const input = st.input || "";
+  const output = (st.outputParts || []).join("");
+  const i = clipText(input, 4000), o = clipText(output, 2000);
+  logLine("AUTO_CALL", {
+    id: st.callId, ts: Date.now(), agent: ctx.agent, proto: ctx.protocol,
+    asked: ctx.model, served: servedName(ctx), responseId: st.responseId || "",
+    stop: stop || "", tier: st.autoTier || "",
+    input: { text: i.text, chars: input.length, truncated: i.truncated },
+    output: { text: o.text, chars: output.length, truncated: o.truncated },
+    tries: st.tries || []
+  });
+}
+
 // The pending Auto decision is the last assistant message carrying our marker,
 // and the turn that follows it must be exactly one user message that is the
 // request's last message (so this only fires on the next turn's first request).
@@ -151,9 +189,14 @@ function autoSuffix(ctx) {
 
 /* ---------- Chat Completions ---------- */
 
+/* ---------- Chat Completions ---------- */
+
 function onChatEvent(ev, ctx) {
   const choices = ev && ev.choices;
   if (!choices || !choices.length) return ev;
+  rememberResponseId(ctx, ev);
+  const rawDelta = choices[0] && choices[0].delta;
+  if (rawDelta && typeof rawDelta.content === "string") rememberOutput(ctx, rawDelta.content);
 
   // model-name prefix on the first content chunk
   if (!ctx.state.chatInjected) {
@@ -179,7 +222,7 @@ function onChatEvent(ev, ctx) {
       const tier = tierFor(servedName(ctx), ctx);
       if (tier) {
         ctx.state.autoTier = tier;
-        ctx.state.autoId = ctx.state.autoId || newId();
+        ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
         const d = choices[0].delta || (choices[0].delta = {});
         d.content = (typeof d.content === "string" ? d.content : "") + autoSuffix(ctx);
         ctx.state.chatAutoDone = true;
@@ -187,11 +230,14 @@ function onChatEvent(ev, ctx) {
       }
     }
   }
+  if (choices[0] && choices[0].finish_reason) logCall(ctx, choices[0].finish_reason);
   return ev;
 }
 
 function onChatResponse(body, ctx) {
   if (!body || !body.choices) return body;
+  rememberResponseId(ctx, body);
+  if (body.choices[0] && body.choices[0].message) rememberOutput(ctx, body.choices[0].message.content);
   const prefix = prefixText(ctx);
   for (let i = 0; i < body.choices.length; i++) {
     const ch = body.choices[i];
@@ -201,13 +247,14 @@ function onChatResponse(body, ctx) {
       const tier = tierFor(servedName(ctx), ctx);
       if (tier) {
         ctx.state.autoTier = tier;
-        ctx.state.autoId = ctx.state.autoId || newId();
+        ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
         m.content = (typeof m.content === "string" ? m.content : "") + autoSuffix(ctx);
         ctx.state.chatAutoDone = true;
         logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "chat", ts: Date.now() });
       }
     }
   }
+  logCall(ctx, body.choices[0] && body.choices[0].finish_reason);
   return body;
 }
 
@@ -215,6 +262,8 @@ function onChatResponse(body, ctx) {
 
 function onAnthropicEvent(ev, ctx) {
   if (!ev) return ev;
+  rememberResponseId(ctx, ev);
+  if (ev.type === "content_block_delta" && ev.delta && ev.delta.type === "text_delta") rememberOutput(ctx, ev.delta.text);
   if (!ctx.state.anthropicInjected && ev.type === "content_block_delta") {
     const d = ev.delta;
     if (d && d.type === "text_delta") {
@@ -233,7 +282,7 @@ function onAnthropicEvent(ev, ctx) {
       const tier = tierFor(servedName(ctx), ctx);
       if (tier) {
         ctx.state.autoTier = tier;
-        ctx.state.autoId = ctx.state.autoId || newId();
+        ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
         const prefix = autoSuffix(ctx).replace(/^\n+/, "");
         d.text = prefix + (typeof d.text === "string" ? d.text : "");
         ctx.state.anthropicAutoDone = true;
@@ -241,11 +290,15 @@ function onAnthropicEvent(ev, ctx) {
       }
     }
   }
+  if (ev.type === "message_delta") logCall(ctx, ev.delta && ev.delta.stop_reason);
   return ev;
 }
 
 function onAnthropicResponse(body, ctx) {
   if (!body || !Array.isArray(body.content)) return body;
+  rememberResponseId(ctx, body);
+  const firstText = body.content.find(b => b && b.type === "text");
+  if (firstText) rememberOutput(ctx, firstText.text);
   const prefix = prefixText(ctx);
   for (let i = 0; i < body.content.length; i++) {
     const b = body.content[i];
@@ -255,7 +308,7 @@ function onAnthropicResponse(body, ctx) {
         const tier = tierFor(servedName(ctx), ctx);
         if (tier) {
           ctx.state.autoTier = tier;
-          ctx.state.autoId = ctx.state.autoId || newId();
+          ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
           b.text += autoSuffix(ctx);
           ctx.state.anthropicAutoDone = true;
           logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "anthropic", ts: Date.now() });
@@ -264,6 +317,7 @@ function onAnthropicResponse(body, ctx) {
       break;
     }
   }
+  logCall(ctx, body.stop_reason);
   return body;
 }
 
@@ -282,7 +336,7 @@ function responsesAutoText(ctx, isDoneSnapshot) {
   if (!tier) return "";
   if (!ctx.state.autoTier) {
     ctx.state.autoTier = tier;
-    ctx.state.autoId = ctx.state.autoId || newId();
+    ctx.state.autoId = ctx.state.autoId || ctx.state.callId || newId();
     logLine("AUTO_DECISION", { id: ctx.state.autoId, tier: tier, model: servedName(ctx), agent: ctx.agent, proto: "responses", ts: Date.now() });
   }
   return autoSuffix(ctx);
@@ -290,10 +344,12 @@ function responsesAutoText(ctx, isDoneSnapshot) {
 
 function onResponsesEvent(ev, ctx) {
   if (!ev || !ev.type) return ev;
+  rememberResponseId(ctx, ev);
   const prefix = prefixText(ctx);
   const type = ev.type;
 
   if (type === "response.output_text.delta") {
+    if (typeof ev.delta === "string") rememberOutput(ctx, ev.delta);
     if (!ctx.state.responsesDeltaInjected && typeof ev.delta === "string") {
       if (prefix) ev.delta = prefix + ev.delta;
       ctx.state.responsesDeltaInjected = true;
@@ -334,11 +390,21 @@ function onResponsesEvent(ev, ctx) {
     }
   }
 
+  if (type === "response.completed") {
+    logCall(ctx, (ev.response && ev.response.status) || "completed");
+  }
+
   return ev;
 }
 
 function onResponsesResponse(body, ctx) {
   if (!body || !Array.isArray(body.output)) return body;
+  rememberResponseId(ctx, body);
+  const firstMessage = body.output.find(item => item && item.type === "message");
+  if (firstMessage && Array.isArray(firstMessage.content)) {
+    const part = firstMessage.content.find(p => p && p.type === "output_text");
+    if (part) rememberOutput(ctx, part.text);
+  }
   const prefix = prefixText(ctx);
   const auto = isAuto(ctx) ? responsesAutoText(ctx, true) : "";
   for (let i = 0; i < body.output.length; i++) {
@@ -355,6 +421,7 @@ function onResponsesResponse(body, ctx) {
       break;
     }
   }
+  logCall(ctx, body.status);
   return body;
 }
 
@@ -401,6 +468,10 @@ function handleFeedback(body, ctx) {
 export function onRequest(body, ctx) {
   const m = ctx && ctx.model;
   ctx.state.isAuto = (m === "group/auto" || m === "auto");
+  if (!ctx.state.callId) ctx.state.callId = newId();
+  if (ctx.state.input === undefined) ctx.state.input = lastUserText(body, ctx.protocol);
+  if (!ctx.state.outputParts) ctx.state.outputParts = [];
+  if (!ctx.state.tries) ctx.state.tries = [];
   const handled = handleFeedback(body, ctx);
   // A feedback acknowledgement is its own cheap non-Auto turn, never re-marked.
   if (handled) ctx.state.isAuto = false;
@@ -413,6 +484,8 @@ export function onProvider(body, ctx) {
     const id = p.id || "";
     const model = p.model || "";
     ctx.state.modelName = id && model ? (id + "/" + model) : (model || id);
+    const last = ctx.state.tries[ctx.state.tries.length - 1];
+    if (!last || last.provider !== id || last.model !== model) ctx.state.tries.push({ provider: id, model: model });
   }
   return body;
 }
