@@ -26,6 +26,8 @@ var MARK = "magpie-auto:";
 // overrides it when present.
 var DEFAULT_TIER_BY_MODEL = {
   "aliyun/deepseek-v4.1-flash-1214": "plus",
+  "aliyun/glm-5.4": "pro",
+  "aliyun/kimi-k3.1-pro": "pro",
   "aliyun/qwen4-35b-a3b": "flash",
   "aliyun/qwen4-max": "pro",
   "deepseek/deepseek-flash": "plus",
@@ -38,12 +40,12 @@ var DEFAULT_TIER_BY_MODEL = {
   "favor/gpt-6.1-terra": "flash",
   "favor/gpt-6.2-sol": "plus",
   "favor/gpt-6.3-astra": "ultra",
+  "volc/coze-2-2-turbo-261215": "plus",
   "volc/deepseek-v4-1-flash-1214-261214": "plus",
   "volc/deepseek-v4-pro-ga": "plus",
   "volc/doubao-seed-2-1-lite-260915": "flash",
   "volc/doubao-seed-2-2-turbo-261215": "plus",
-  "volc/doubao-seed-evolving": "pro",
-  "volc/kimi-k3-1-pro": ["pro", "ultra"]
+  "volc/kimi-k3-1-pro": "ultra"
 };
 
 function prefixOnce(text, prefix) {
