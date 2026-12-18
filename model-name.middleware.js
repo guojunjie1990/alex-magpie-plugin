@@ -12,12 +12,39 @@
 // Options (magpie plugin options model-name '<json>'):
 //   template    model-name prefix template, default "[模型: {model}]\n"
 //   tierByModel map "provider/model" -> tier, or to an array of tiers when ambiguous
-//               (pro and ultra share some models, so those show as "pro/ultra")
+//               (pro and ultra share some models, so those show as "pro/ultra").
+//               Optional: the plugin ships a built-in tier map (DEFAULT_TIER_BY_MODEL)
+//               so Auto feedback works with no options set; this overrides it.
 //   feedbackAck when "reject", a correction is refused with a message instead of
 //               getting a short acknowledgement from a cheap model (default "ack")
 
 var TIERS = ["flash", "plus", "pro", "ultra"];
 var MARK = "magpie-auto:";
+
+// Built-in tier map so the plugin works out of the box without setting options.
+// This mirrors the current Auto sub-group membership; options.tierByModel
+// overrides it when present.
+var DEFAULT_TIER_BY_MODEL = {
+  "aliyun/deepseek-v4.1-flash-1214": "plus",
+  "aliyun/qwen4-35b-a3b": "flash",
+  "aliyun/qwen4-max": "pro",
+  "deepseek/deepseek-flash": "plus",
+  "deepseek/deepseek-v4-pro": "plus",
+  "favor/claude-haiku-5-5": "flash",
+  "favor/claude-opus-5-5": "pro",
+  "favor/gemini-4-carbon": ["pro", "ultra"],
+  "favor/gemini-4-hydrogen": "flash",
+  "favor/gemini-4-neon": "plus",
+  "favor/gpt-6.1-terra": "flash",
+  "favor/gpt-6.2-sol": "plus",
+  "favor/gpt-6.3-astra": "ultra",
+  "volc/deepseek-v4-1-flash-1214-261214": "plus",
+  "volc/deepseek-v4-pro-ga": "plus",
+  "volc/doubao-seed-2-1-lite-260915": "flash",
+  "volc/doubao-seed-2-2-turbo-261215": "plus",
+  "volc/doubao-seed-evolving": "pro",
+  "volc/kimi-k3-1-pro": ["pro", "ultra"]
+};
 
 function prefixOnce(text, prefix) {
   if (typeof text !== "string") return text;
@@ -46,7 +73,9 @@ function isAuto(ctx) {
 }
 
 function tierFor(model, ctx) {
-  const map = ((ctx && ctx.options) || {}).tierByModel || {};
+  const opts = (ctx && ctx.options) || {};
+  const userMap = opts.tierByModel || {};
+  const map = (userMap && Object.keys(userMap).length) ? userMap : DEFAULT_TIER_BY_MODEL;
   const t = map[model];
   if (!t) return "";
   return Array.isArray(t) ? t.join("/") : String(t);
