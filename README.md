@@ -18,8 +18,7 @@ Magpie 网关中间件（Gateway middleware）：
 ## 文件
 
 - `model-name.middleware.js` — 中间件本体（Magpie 在 moejs 里运行，无 fs/fetch），内置 `DEFAULT_TIER_BY_MODEL` 映射，开箱即用。
-- `package.json` — Magpie 的包声明（`magpie.middleware` 指向中间件）。
-- `options.example.json` — 插件 options 示例（`tierByModel` 档位映射）。
+- `package.json` — Magpie 的包声明（`magpie.middleware` 指向中间件），不含 `options`。
 - `scripts/sync-tier-map.py` — 从本机 Magpie 路由组同步内置 `DEFAULT_TIER_BY_MODEL` 并推送仓库的脚本（跨平台）。
 
 ## 上传到 GitHub
@@ -45,11 +44,7 @@ magpie plugin add github:<你的用户名>/alex-magpie-plugin
 
 > 之前用本地路径 `magpie plugin add ./model-name.middleware.js` 装过的话，先 `magpie plugin rm <那个路径>`（或 `magpie plugin off <路径>`），否则两个中间件会同时生效，模型名会重复。
 
-然后设置档位映射（可选：插件已内置 `DEFAULT_TIER_BY_MODEL`，不需要设置即可有 Auto 反馈提示；设置 `tierByModel` 会覆盖内置映射。Pro/Ultra 共享的模型写数组，界面显示为 `pro/ultra`）：
-
-```bash
-magpie plugin options <插件名> '{"tierByModel": {...见 options.example.json...}}'
-```
+档位映射已内置，通常无需设置。需要覆盖时，可自行用 `magpie plugin options <插件名> '<json映射>'` 设置 `tierByModel`；Pro/Ultra 共享的模型写数组，界面显示为 `pro/ultra`。
 
 `<插件名>` 用 `magpie plugin list` 里显示的名字（仓库名 `alex-magpie-plugin`）。设置完 `magpie plugin list` 应显示 `gateway middleware onRequest, onProvider, onEvent, onResponse`。
 
@@ -63,7 +58,7 @@ magpie plugin options <插件名> '{"tierByModel": {...见 options.example.json.
 | `tierByModel` | `provider/model` → 档位或档位数组（`flash` / `plus` / `pro` / `ultra`） | 内置 `DEFAULT_TIER_BY_MODEL`（不设 options 也生效） |
 | `feedbackAck` | `reject` 时用 HTTP 拒绝回执；默认由 `group/flash` 出一句确认 | `ack` |
 
-Auto 组拆分或成员变化后，需要更新内置 `DEFAULT_TIER_BY_MODEL`。仓库里的 `scripts/sync-tier-map.py` 会自动比较本机 Magpie 路由组与 `model-name.middleware.js` 里的内置映射，并更新该文件（同步镜像到 `package.json`、`options.example.json`）、提交、推送：
+Auto 组拆分或成员变化后，需要更新内置 `DEFAULT_TIER_BY_MODEL`。仓库里的 `scripts/sync-tier-map.py` 会自动比较本机 Magpie 路由组与 `model-name.middleware.js` 里的内置映射，并只更新该文件、提交、推送：
 
 ```bash
 # macOS / Linux

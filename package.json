@@ -13,35 +13,6 @@
     "summary": {
       "en": "Writes the model that answered into the reply, appends the Auto tier and collects feedback.",
       "zh": "在回复正文里写实际模型名，为 Auto 路由追加档位反馈提示并收集纠正。"
-    },
-    "options": {
-      "tierByModel": {
-        "aliyun/deepseek-v4.1-flash-1214": "plus",
-        "aliyun/qwen4-35b-a3b": "flash",
-        "aliyun/qwen4-max": "pro",
-        "deepseek/deepseek-flash": "plus",
-        "deepseek/deepseek-v4-pro": "plus",
-        "favor/claude-haiku-5-5": "flash",
-        "favor/claude-opus-5-5": "pro",
-        "favor/gemini-4-carbon": [
-          "pro",
-          "ultra"
-        ],
-        "favor/gemini-4-hydrogen": "flash",
-        "favor/gemini-4-neon": "plus",
-        "favor/gpt-6.1-terra": "flash",
-        "favor/gpt-6.2-sol": "plus",
-        "favor/gpt-6.3-astra": "ultra",
-        "volc/deepseek-v4-1-flash-1214-261214": "plus",
-        "volc/deepseek-v4-pro-ga": "plus",
-        "volc/doubao-seed-2-1-lite-260915": "flash",
-        "volc/doubao-seed-2-2-turbo-261215": "plus",
-        "volc/doubao-seed-evolving": "pro",
-        "volc/kimi-k3-1-pro": [
-          "pro",
-          "ultra"
-        ]
-      }
     }
   }
 }

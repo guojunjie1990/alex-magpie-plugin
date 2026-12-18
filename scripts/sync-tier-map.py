@@ -3,8 +3,7 @@
 
 Compares the flash/plus/pro/ultra group members in Magpie's providers.json with
 the built-in DEFAULT_TIER_BY_MODEL in model-name.middleware.js. If they differ,
-updates that built-in map (and mirrors it into package.json / options.example.json),
-commits, and pushes main.
+updates that built-in map, commits, and pushes main.
 
 Usage:
   python scripts/sync-tier-map.py           # update + commit + push when changed
@@ -19,8 +18,6 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PKG = REPO / "package.json"
-EXAMPLE = REPO / "options.example.json"
 MIDDLEWARE = REPO / "model-name.middleware.js"
 TIERS = ("flash", "plus", "pro", "ultra")
 
@@ -119,10 +116,6 @@ def build_tier_map() -> dict:
     return out
 
 
-def write_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-
-
 def read_builtin_map(text: str) -> dict:
     m = re.search(r"var DEFAULT_TIER_BY_MODEL\s*=\s*(\{.*?\});", text, re.S)
     if not m:
@@ -152,12 +145,7 @@ def main() -> int:
 
     mw_text = MIDDLEWARE.read_text(encoding="utf-8")
     old_map = read_builtin_map(mw_text)
-    pkg = json.loads(PKG.read_text(encoding="utf-8"))
-    magpie = pkg.setdefault("magpie", {})
-    options = magpie.setdefault("options", {})
-    pkg_map = options.get("tierByModel") or {}
-
-    if old_map == new_map and pkg_map == new_map:
+    if old_map == new_map:
         print("no change: DEFAULT_TIER_BY_MODEL matches Magpie groups")
         return 0
 
@@ -190,17 +178,7 @@ def main() -> int:
         raise SystemExit("failed to replace DEFAULT_TIER_BY_MODEL in model-name.middleware.js")
     MIDDLEWARE.write_text(mw_text2, encoding="utf-8", newline="\n")
 
-    options["tierByModel"] = new_map
-    write_json(PKG, pkg)
-    if EXAMPLE.exists():
-        ex = json.loads(EXAMPLE.read_text(encoding="utf-8"))
-        if isinstance(ex, dict) and "tierByModel" in ex:
-            ex["tierByModel"] = new_map
-        else:
-            ex = {"tierByModel": new_map}
-        write_json(EXAMPLE, ex)
-
-    files = ["model-name.middleware.js", "package.json"] + (["options.example.json"] if EXAMPLE.exists() else [])
+    files = ["model-name.middleware.js"]
     for cmd in (["git", "add", *files],
                 ["git", "commit", "-m", "chore: sync built-in tier map from Magpie groups"]):
         r = run(cmd, REPO)
