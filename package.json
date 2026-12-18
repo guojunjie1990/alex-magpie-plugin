@@ -1,5 +1,5 @@
 {
-  "name": "magpie-model-name",
+  "name": "alex-magpie-plugin",
   "version": "0.1.0",
   "description": "Magpie gateway middleware: writes the served model into replies and collects Auto routing tier feedback.",
   "private": true,
@@ -9,7 +9,7 @@
   ],
   "magpie": {
     "middleware": "./model-name.middleware.js",
-    "name": "Model Name",
+    "name": "Alex Magpie Plugin",
     "summary": {
       "en": "Writes the model that answered into the reply, appends the Auto tier and collects feedback.",
       "zh": "在回复正文里写实际模型名，为 Auto 路由追加档位反馈提示并收集纠正。"

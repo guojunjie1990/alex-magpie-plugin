@@ -1,4 +1,4 @@
-# magpie-model-name
+# alex-magpie-plugin
 
 Magpie 网关中间件（Gateway middleware）：
 
@@ -14,14 +14,14 @@ Magpie 网关中间件（Gateway middleware）：
 
 ## 上传到 GitHub
 
-1. 在 GitHub 新建一个空仓库，例如 `magpie-model-name`（公开仓库，方便各电脑拉取）。
+1. 在 GitHub 新建一个空仓库，例如 `alex-magpie-plugin`（公开仓库，方便各电脑拉取）。
 2. 在本目录执行：
 
    ```bash
    git init -b main
    git add .
    git commit -m "feat: magpie model-name middleware"
-   git remote add origin https://github.com/<你的用户名>/magpie-model-name.git
+   git remote add origin https://github.com/<你的用户名>/alex-magpie-plugin.git
    git push -u origin main
    ```
 
@@ -30,7 +30,7 @@ Magpie 网关中间件（Gateway middleware）：
 先在这个仓库所在的电脑上：
 
 ```bash
-magpie plugin add github:<你的用户名>/magpie-model-name
+magpie plugin add github:<你的用户名>/alex-magpie-plugin
 ```
 
 > 之前用本地路径 `magpie plugin add ./model-name.middleware.js` 装过的话，先 `magpie plugin rm <那个路径>`（或 `magpie plugin off <路径>`），否则两个中间件会同时生效，模型名会重复。
@@ -41,7 +41,7 @@ magpie plugin add github:<你的用户名>/magpie-model-name
 magpie plugin options <插件名> '{"tierByModel": {...见 options.example.json...}}'
 ```
 
-`<插件名>` 用 `magpie plugin list` 里显示的名字（仓库名 `magpie-model-name`）。设置完 `magpie plugin list` 应显示 `gateway middleware onRequest, onProvider, onEvent, onResponse`。
+`<插件名>` 用 `magpie plugin list` 里显示的名字（仓库名 `alex-magpie-plugin`）。设置完 `magpie plugin list` 应显示 `gateway middleware onRequest, onProvider, onEvent, onResponse`。
 
 已经开启 Magpie 同步的电脑：这个插件是用 git 装的，属于随同步包携带的插件（`provider.Carried`），在源电脑设好 options 后同步会把插件条目和 options 带过去。若没有自动装上，在目标电脑执行一次上面的 `magpie plugin add` 即可。
 
