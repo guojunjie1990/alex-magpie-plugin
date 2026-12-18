@@ -6,11 +6,21 @@ Magpie 网关中间件（Gateway middleware）：
 2. 走 `group/auto` 路由的最终回答末尾追加 Auto 档位（`flash` / `plus` / `pro` / `ultra`），并提示用户可回复档位名纠正；不回复即视为认可。
 3. 下一轮识别用户的纠正或认可，写入 Magpie 日志（`AUTO_DECISION` / `AUTO_FEEDBACK`），供每日脚本归集。
 
+## 支持平台
+
+中间件本体是纯 JavaScript/JSON，macOS 与 Windows 通用。先安装 Magpie：
+
+- **macOS（Homebrew）**：`brew install magpie`
+- **Windows（Scoop）**：`scoop install magpie`
+
+`scripts/sync-tier-map.py` 也跨平台：优先读环境变量 `MAGPIE_DATA`，其次执行 `magpie data` 自动解析数据目录，再按平台默认路径兜底（macOS `~/.config/magpie`；Windows Scoop `%USERPROFILE%\scoop\persist\magpie-ai-latest\data`）。
+
 ## 文件
 
 - `model-name.middleware.js` — 中间件本体（Magpie 在 moejs 里运行，无 fs/fetch）。
 - `package.json` — Magpie 的包声明（`magpie.middleware` 指向中间件）。
 - `options.example.json` — 插件 options 示例（`tierByModel` 档位映射）。
+- `scripts/sync-tier-map.py` — 从本机 Magpie 路由组同步 `tierByModel` 并推送仓库的脚本（跨平台）。
 
 ## 上传到 GitHub
 
@@ -27,7 +37,7 @@ Magpie 网关中间件（Gateway middleware）：
 
 ## 在其他电脑上安装
 
-先在这个仓库所在的电脑上：
+Windows PowerShell 和 macOS Terminal 使用同一条命令：
 
 ```bash
 magpie plugin add github:<你的用户名>/alex-magpie-plugin
@@ -53,7 +63,17 @@ magpie plugin options <插件名> '{"tierByModel": {...见 options.example.json.
 | `tierByModel` | `provider/model` → 档位或档位数组（`flash` / `plus` / `pro` / `ultra`） | 无（不给则不追加 Auto 档位） |
 | `feedbackAck` | `reject` 时用 HTTP 拒绝回执；默认由 `group/flash` 出一句确认 | `ack` |
 
-Auto 组拆分或成员变化后，需要更新 `tierByModel`（从 `magpie group show` 可以读出各组当前成员）。
+Auto 组拆分或成员变化后，需要更新 `tierByModel`。仓库里的 `scripts/sync-tier-map.py` 会自动比较本机 Magpie 路由组与 `package.json` 并更新、提交、推送：
+
+```bash
+# macOS / Linux
+python3 scripts/sync-tier-map.py --dry-run   # 只查看差异
+python3 scripts/sync-tier-map.py             # 有差异时更新并推送
+
+# Windows
+python scripts/sync-tier-map.py --dry-run
+python scripts/sync-tier-map.py
+```
 
 ## 反馈记录与每日归集
 

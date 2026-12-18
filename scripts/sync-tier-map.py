@@ -11,6 +11,7 @@ Usage:
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,15 +20,78 @@ REPO = Path(__file__).resolve().parent.parent
 PKG = REPO / "package.json"
 EXAMPLE = REPO / "options.example.json"
 TIERS = ("flash", "plus", "pro", "ultra")
-DEFAULT_PROVIDERS = Path(r"C:\Users\bci\scoop\persist\magpie-ai-latest\data\providers.json")
+
+
+def _candidate_dirs():
+    """Default data folders for a Homebrew (macOS) or Scoop (Windows) install."""
+    home = Path.home()
+    out = []
+    # macOS: installed Magpie keeps its data in ~/.config/magpie (or XDG_CONFIG_HOME).
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        out.append(Path(xdg) / "magpie")
+    out.append(home / ".config" / "magpie")
+    out.append(home / "Library" / "Application Support" / "magpie")
+    # Windows: Scoop portable data lives under the persist folder.
+    scoop = os.environ.get("SCOOP") or str(home / "scoop")
+    out.append(Path(scoop) / "persist" / "magpie-ai-latest" / "data")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        out.append(Path(appdata) / "magpie")
+    return out
+
+
+def _data_dir_from_magpie_data():
+    """Ask the installed magpie where it keeps its files: `magpie data`."""
+    candidates = [shutil.which("magpie")]
+    if sys.platform == "darwin":
+        candidates += ["/opt/homebrew/bin/magpie", "/usr/local/bin/magpie"]
+    elif os.name == "nt":
+        candidates += [str(Path.home() / "scoop" / "shims" / "magpie.exe")]
+    for exe in candidates:
+        if not exe or not Path(exe).exists():
+            continue
+        try:
+            r = subprocess.run([exe, "data"], capture_output=True, text=True, timeout=15)
+        except Exception:
+            continue
+        if r.returncode != 0:
+            continue
+        files_dir = None
+        for line in r.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("files:"):
+                files_dir = s.split(":", 1)[1].strip()
+            elif files_dir and (s.startswith("→") or s.startswith("->")):
+                files_dir = s[1:].strip() if s.startswith("→") else s[2:].strip()
+            elif files_dir and s.startswith("cache:"):
+                break
+        if files_dir and Path(files_dir).is_dir():
+            return Path(files_dir)
+    return None
+
+
+def data_dir() -> Path:
+    env = os.environ.get("MAGPIE_DATA")
+    if env:
+        p = Path(env).expanduser()
+        # Accept either the data folder itself or a path straight to providers.json.
+        return p.parent if p.name == "providers.json" else p
+    from_cli = _data_dir_from_magpie_data()
+    if from_cli:
+        return from_cli
+    for cand in _candidate_dirs():
+        if (cand / "providers.json").exists():
+            return cand
+    raise SystemExit(
+        "cannot find Magpie data folder; make sure `magpie` is on PATH "
+        "(brew install magpie on macOS, scoop install magpie on Windows) "
+        "or set MAGPIE_DATA to the folder holding providers.json"
+    )
 
 
 def providers_path() -> Path:
-    env = os.environ.get("MAGPIE_DATA")
-    if env:
-        return Path(env) / "providers.json"
-    return DEFAULT_PROVIDERS
-
+    return data_dir() / "providers.json"
 
 def build_tier_map() -> dict:
     data = json.loads(providers_path().read_text(encoding="utf-8"))
