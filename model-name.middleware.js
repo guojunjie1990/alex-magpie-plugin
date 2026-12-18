@@ -129,6 +129,29 @@ function clipText(s, limit) {
   return { text: s.length > limit ? s.slice(0, limit) : s, truncated: s.length > limit };
 }
 
+function countTokens(text) {
+  // Rough estimate: ~4 chars/token for mixed CJK+code. Good enough for context size.
+  const n = Math.ceil(String(text || "").length / 4);
+  return n > 0 ? n : 1;
+}
+
+function hasTools(body) {
+  return !!(body && (body.tools && body.tools.length || body.tool_choice));
+}
+
+function hasImages(body, protocol) {
+  let src = protocol === "responses" ? body && body.input : body && body.messages;
+  if (!Array.isArray(src)) return false;
+  for (const m of src) {
+    if (!m) continue;
+    const c = m.content;
+    if (Array.isArray(c)) {
+      for (const p of c) if (p && (p.type === "image_url" || p.type === "image" || p.type === "input_image" || (p.image_url))) return true;
+    }
+  }
+  return false;
+}
+
 function rememberResponseId(ctx, ev) {
   const id = ev && (ev.id || (ev.response && ev.response.id) || (ev.message && ev.message.id));
   if (id) ctx.state.responseId = id;
@@ -149,6 +172,11 @@ function logCall(ctx, stop) {
     id: st.callId, ts: Date.now(), agent: ctx.agent, proto: ctx.protocol,
     asked: ctx.model, served: servedName(ctx), responseId: st.responseId || "",
     stop: stop || "", tier: st.autoTier || "",
+    msgCount: st.msgCount || 0,
+    estInputTokens: st.estInputTokens || countTokens(input),
+    hasTools: st.hasTools || false,
+    hasImages: st.hasImages || false,
+    cacheHit: st.cacheHit || null,
     input: { text: i.text, chars: input.length, truncated: i.truncated },
     output: { text: o.text, chars: output.length, truncated: o.truncated },
     tries: st.tries || []
@@ -474,6 +502,15 @@ export function onRequest(body, ctx) {
   if (ctx.state.input === undefined) ctx.state.input = lastUserText(body, ctx.protocol);
   if (!ctx.state.outputParts) ctx.state.outputParts = [];
   if (!ctx.state.tries) ctx.state.tries = [];
+  // context / capability signals
+  ctx.state.msgCount = (ctx.protocol === "responses"
+    ? (Array.isArray(body && body.input) ? body.input.length : 0)
+    : (Array.isArray(body && body.messages) ? body.messages.length : 0));
+  ctx.state.estInputTokens = 0;
+  const hist = historyOf(body, ctx.protocol);
+  for (let i = 0; i < hist.length; i++) ctx.state.estInputTokens += countTokens(hist[i].text);
+  ctx.state.hasTools = hasTools(body);
+  ctx.state.hasImages = hasImages(body, ctx.protocol);
   const handled = handleFeedback(body, ctx);
   // A feedback acknowledgement is its own cheap non-Auto turn, never re-marked.
   if (handled) ctx.state.isAuto = false;
