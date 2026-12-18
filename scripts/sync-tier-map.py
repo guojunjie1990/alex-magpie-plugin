@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Sync magpie.options.tierByModel in package.json from the live Magpie routing groups.
+"""Sync the plugin's built-in DEFAULT_TIER_BY_MODEL from the live Magpie routing groups.
 
 Compares the flash/plus/pro/ultra group members in Magpie's providers.json with
-magpie.options.tierByModel in this repo's package.json. If they differ, updates
-package.json (and options.example.json), commits, and pushes main.
+the built-in DEFAULT_TIER_BY_MODEL in model-name.middleware.js. If they differ,
+updates that built-in map (and mirrors it into package.json / options.example.json),
+commits, and pushes main.
 
 Usage:
   python scripts/sync-tier-map.py           # update + commit + push when changed
@@ -11,6 +12,7 @@ Usage:
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 PKG = REPO / "package.json"
 EXAMPLE = REPO / "options.example.json"
+MIDDLEWARE = REPO / "model-name.middleware.js"
 TIERS = ("flash", "plus", "pro", "ultra")
 
 
@@ -120,6 +123,24 @@ def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+def read_builtin_map(text: str) -> dict:
+    m = re.search(r"var DEFAULT_TIER_BY_MODEL\s*=\s*(\{.*?\});", text, re.S)
+    if not m:
+        raise SystemExit("DEFAULT_TIER_BY_MODEL not found in model-name.middleware.js")
+    return json.loads(m.group(1))
+
+
+def format_builtin_map(tier_map: dict) -> str:
+    lines = ["var DEFAULT_TIER_BY_MODEL = {"]
+    items = list(tier_map.items())
+    for i, (k, v) in enumerate(items):
+        val = json.dumps(v, ensure_ascii=False)
+        comma = "," if i < len(items) - 1 else ""
+        lines.append(f"  {json.dumps(k, ensure_ascii=False)}: {val}{comma}")
+    lines.append("};")
+    return "\n".join(lines)
+
+
 def run(args, cwd):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True,
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -129,19 +150,21 @@ def main() -> int:
     dry = "--dry-run" in sys.argv
     new_map = build_tier_map()
 
+    mw_text = MIDDLEWARE.read_text(encoding="utf-8")
+    old_map = read_builtin_map(mw_text)
     pkg = json.loads(PKG.read_text(encoding="utf-8"))
     magpie = pkg.setdefault("magpie", {})
     options = magpie.setdefault("options", {})
-    old_map = options.get("tierByModel") or {}
+    pkg_map = options.get("tierByModel") or {}
 
-    if old_map == new_map:
-        print("no change: tierByModel matches Magpie groups")
+    if old_map == new_map and pkg_map == new_map:
+        print("no change: DEFAULT_TIER_BY_MODEL matches Magpie groups")
         return 0
 
     added = sorted(set(new_map) - set(old_map))
     removed = sorted(set(old_map) - set(new_map))
     changed = sorted(k for k in set(new_map) & set(old_map) if new_map[k] != old_map[k])
-    print("tierByModel differs:")
+    print("DEFAULT_TIER_BY_MODEL differs:")
     if added:
         print("  added:", ", ".join(f"{k}={new_map[k]}" for k in added))
     if removed:
@@ -161,6 +184,12 @@ def main() -> int:
         print("repo has uncommitted changes; refusing to commit:\n" + st.stdout, file=sys.stderr)
         return 1
 
+    new_block = format_builtin_map(new_map)
+    mw_text2, n = re.subn(r"var DEFAULT_TIER_BY_MODEL\s*=\s*\{.*?\};", new_block, mw_text, count=1, flags=re.S)
+    if n != 1:
+        raise SystemExit("failed to replace DEFAULT_TIER_BY_MODEL in model-name.middleware.js")
+    MIDDLEWARE.write_text(mw_text2, encoding="utf-8", newline="\n")
+
     options["tierByModel"] = new_map
     write_json(PKG, pkg)
     if EXAMPLE.exists():
@@ -171,9 +200,9 @@ def main() -> int:
             ex = {"tierByModel": new_map}
         write_json(EXAMPLE, ex)
 
-    files = ["package.json"] + (["options.example.json"] if EXAMPLE.exists() else [])
+    files = ["model-name.middleware.js", "package.json"] + (["options.example.json"] if EXAMPLE.exists() else [])
     for cmd in (["git", "add", *files],
-                ["git", "commit", "-m", "chore: sync tierByModel from Magpie groups"]):
+                ["git", "commit", "-m", "chore: sync built-in tier map from Magpie groups"]):
         r = run(cmd, REPO)
         if r.returncode != 0:
             print((r.stderr or r.stdout).strip(), file=sys.stderr)
